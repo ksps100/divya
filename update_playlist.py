@@ -29,13 +29,8 @@ def get_res_score(extinf: str, url: str) -> int:
     return -1
 
 
-def is_usable_url(url: str) -> bool:
-    low = url.lower()
-    if not low.startswith("https://"):
-        return False
-    if "hdnts=" in low:
-        return False
-    return True
+def is_https_stream(url: str) -> int:
+    return 1 if url.lower().startswith("https://") else 0
 
 
 def is_stream_active(url: str, timeout: int = 3) -> bool:
@@ -62,22 +57,22 @@ def set_group_title(extinf: str, group_name: str) -> str:
 def parse_m3u(content: str, group_name: str):
     entries = []
     current_extinf = None
-    has_vlc_opt = False
+    extra_opts = []
     for line in content.splitlines():
         line = line.strip()
         if not line:
             continue
         if line.startswith("#EXTINF:"):
             current_extinf = set_group_title(line, group_name)
-            has_vlc_opt = False
+            extra_opts = []
         elif line.startswith("#EXTVLCOPT:") and current_extinf:
-            has_vlc_opt = True
+            extra_opts.append(line)
         elif not line.startswith("#") and current_extinf:
-            if not has_vlc_opt and is_usable_url(line):
-                channel_name = current_extinf.split(",")[-1].strip()
-                entries.append((channel_name, current_extinf, line))
+            channel_name = current_extinf.split(",")[-1].strip()
+            block_lines = [current_extinf] + extra_opts + [line]
+            entries.append((channel_name, current_extinf, line, block_lines))
             current_extinf = None
-            has_vlc_opt = False
+            extra_opts = []
     return entries
 
 
@@ -92,6 +87,7 @@ def load_channels_txt(path: str = "channels.txt"):
 
 def main():
     target_names = load_channels_txt("channels.txt")
+    print(f"Total channels in channels.txt: {len(target_names)}")
 
     all_entries = []
     for group_name, source_url in SOURCES:
@@ -108,28 +104,33 @@ def main():
     for target in target_names:
         query = target.lower()
         matches = [
-            (get_res_score(extinf, url), extinf, url)
-            for name, extinf, url in all_entries
+            (is_https_stream(url), get_res_score(extinf, url), block_lines, url)
+            for name, extinf, url, block_lines in all_entries
             if query in name.lower()
         ]
         if not matches:
-            print(f"SKIPPED (no compatible stream): {target}")
+            print(f"NOT FOUND in playlists: {target}")
             continue
 
-        matches.sort(key=lambda item: item[0], reverse=True)
+        matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
 
-        for _, extinf, url in matches:
+        selected_block = None
+        for _, _, block_lines, url in matches:
             if is_stream_active(url, timeout=3):
-                output_lines.extend([extinf, url])
-                added_count += 1
+                selected_block = block_lines
                 break
-        else:
-            print(f"SKIPPED (inactive): {target}")
+
+        if not selected_block:
+            selected_block = matches[0][2]
+            print(f"FALLBACK added (check failed): {target}")
+
+        output_lines.extend(selected_block)
+        added_count += 1
 
     with open("diya.m3u", "w", encoding="utf-8") as output_file:
         output_file.write("\n".join(output_lines) + "\n")
 
-    print(f"Added {added_count} working channels to diya.m3u")
+    print(f"Added {added_count} of {len(target_names)} channels to diya.m3u")
 
 
 if __name__ == "__main__":
