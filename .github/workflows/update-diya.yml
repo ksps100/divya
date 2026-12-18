@@ -2,7 +2,7 @@ name: Update diya.m3u Playlist
 
 on:
   schedule:
-    - cron: "30 0 * * *" # ಪ್ರತಿದಿನ ಬೆಳಗ್ಗೆ 6:00 AM IST
+    - cron: "30 0 * * *" # Every day at 6:00 AM IST
   push:
     branches:
       - main
