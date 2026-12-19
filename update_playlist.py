@@ -1,10 +1,11 @@
 import re
 import urllib.request
 from urllib.error import URLError, HTTPError
+from urllib.parse import urlparse
 
 SOURCES = [
-    ("Kannada", "https://dearbulut.github.io/iptv/playlists/language/kan.m3u"),
-    ("Hindi", "https://dearbulut.github.io/iptv/playlists/language/hin.m3u"),
+    ("Kannada", "https://iptv-org.github.io/iptv/languages/kan.m3u"),
+    ("Hindi", "https://iptv-org.github.io/iptv/languages/hin.m3u"),
 ]
 
 RES_PRIORITY = {
@@ -29,8 +30,16 @@ def get_res_score(extinf: str, url: str) -> int:
     return -1
 
 
-def is_https_stream(url: str) -> int:
-    return 1 if url.lower().startswith("https://") else 0
+def is_usable_url(url: str) -> bool:
+    low = url.lower()
+    if not low.startswith("https://"):
+        return False
+    if "hdnts=" in low:
+        return False
+    parsed = urlparse(url)
+    if parsed.port is not None and parsed.port != 443:
+        return False
+    return True
 
 
 def is_stream_active(url: str, timeout: int = 3) -> bool:
@@ -57,22 +66,22 @@ def set_group_title(extinf: str, group_name: str) -> str:
 def parse_m3u(content: str, group_name: str):
     entries = []
     current_extinf = None
-    extra_opts = []
+    has_vlc_opt = False
     for line in content.splitlines():
         line = line.strip()
         if not line:
             continue
         if line.startswith("#EXTINF:"):
             current_extinf = set_group_title(line, group_name)
-            extra_opts = []
+            has_vlc_opt = False
         elif line.startswith("#EXTVLCOPT:") and current_extinf:
-            extra_opts.append(line)
+            has_vlc_opt = True
         elif not line.startswith("#") and current_extinf:
-            channel_name = current_extinf.split(",")[-1].strip()
-            block_lines = [current_extinf] + extra_opts + [line]
-            entries.append((channel_name, current_extinf, line, block_lines))
+            if not has_vlc_opt and is_usable_url(line):
+                channel_name = current_extinf.split(",")[-1].strip()
+                entries.append((channel_name, current_extinf, line))
             current_extinf = None
-            extra_opts = []
+            has_vlc_opt = False
     return entries
 
 
@@ -87,12 +96,11 @@ def load_channels_txt(path: str = "channels.txt"):
 
 def main():
     target_names = load_channels_txt("channels.txt")
-    print(f"Total channels in channels.txt: {len(target_names)}")
 
     all_entries = []
     for group_name, source_url in SOURCES:
         try:
-            with urllib.request.urlopen(source_url, timeout=15) as response:
+            with urllib.request.urlopen(source_url, timeout=45) as response:
                 content = response.read().decode("utf-8", errors="ignore")
                 all_entries.extend(parse_m3u(content, group_name))
         except Exception as exc:
@@ -104,33 +112,28 @@ def main():
     for target in target_names:
         query = target.lower()
         matches = [
-            (is_https_stream(url), get_res_score(extinf, url), block_lines, url)
-            for name, extinf, url, block_lines in all_entries
+            (get_res_score(extinf, url), extinf, url)
+            for name, extinf, url in all_entries
             if query in name.lower()
         ]
         if not matches:
-            print(f"NOT FOUND in playlists: {target}")
+            print(f"SKIPPED (no compatible stream): {target}")
             continue
 
-        matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        matches.sort(key=lambda item: item[0], reverse=True)
 
-        selected_block = None
-        for _, _, block_lines, url in matches:
+        for _, extinf, url in matches:
             if is_stream_active(url, timeout=3):
-                selected_block = block_lines
+                output_lines.extend([extinf, url])
+                added_count += 1
                 break
-
-        if not selected_block:
-            selected_block = matches[0][2]
-            print(f"FALLBACK added (check failed): {target}")
-
-        output_lines.extend(selected_block)
-        added_count += 1
+        else:
+            print(f"SKIPPED (inactive): {target}")
 
     with open("diya.m3u", "w", encoding="utf-8") as output_file:
         output_file.write("\n".join(output_lines) + "\n")
 
-    print(f"Added {added_count} of {len(target_names)} channels to diya.m3u")
+    print(f"Added {added_count} working channels to diya.m3u")
 
 
 if __name__ == "__main__":
